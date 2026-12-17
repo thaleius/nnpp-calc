@@ -6,7 +6,6 @@
   import { dExc, dFR, dFRV, dT, excess_unc, FR, FR_power, FR_power_unc, FR_unc, FRV, FRV_unc, fw_flow, fw_flow_unc, fw_flow_util, fw_flow_util_unc, fw_util, fw_util_unc, power, power_unc, pressure, pressure_unc, rpm, rpm_unc, T, T_fwFlow, T_fwFlow_unc, T_unc, vibration, vibration_unc } from "$lib/functions";
   import { page } from '$app/state';
   import { BottomNav, BottomNavItem, Clipboard } from "flowbite-svelte";
-  import { PenSolid } from "flowbite-svelte-icons";
   import { resolve } from '$app/paths';
   import { goto } from '$app/navigation';
   import { notesPre } from '$lib/api';
@@ -881,15 +880,48 @@
 	);
 
   let currentUtterance: SpeechSynthesisUtterance | null = null;
+  let voices: SpeechSynthesisVoice[] = $state([]);
+  let targetLang = $state('en-GB');
+
+  function loadVoices() {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      voices = window.speechSynthesis.getVoices();
+    }
+  }
+
+  $effect(() => {
+    loadVoices();
+    if (window.speechSynthesis) {
+      window.speechSynthesis.onvoiceschanged = loadVoices;
+    }
+  });
 
   function playAnnouncement(text: string) {
+    if (!('speechSynthesis' in window)) return;
+
     if (!isOwner && !audioUnlocked) return;
 
     window.speechSynthesis.cancel();
 
     currentUtterance = new SpeechSynthesisUtterance(text);
-    currentUtterance.lang = 'en-GB';
+    currentUtterance.lang = targetLang;
+
+    const cleanTarget = targetLang.toLowerCase().replace('_', '-'); // e.g., "en-gb"
+  const langFamily = cleanTarget.split('-')[0]; // e.g., "en"
+
+  // 2. Cascade matching strategy
+  const matchingVoice = 
+    voices.find(v => v.lang.toLowerCase().replace('_', '-') === cleanTarget) ||
+    voices.find(v => v.lang.toLowerCase().replace('_', '-').startsWith(cleanTarget)) ||
+    voices.find(v => v.lang.toLowerCase().startsWith(langFamily)) ||
+    voices.find(v => v.default);
     
+    if (matchingVoice) {
+      currentUtterance.voice = matchingVoice;
+    } else {
+      console.warn(`No native voice found on this device for language: ${targetLang}`);
+    }
+
     currentUtterance.onend = () => { currentUtterance = null; };
 
     window.speechSynthesis.speak(currentUtterance);
