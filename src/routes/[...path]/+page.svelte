@@ -15,6 +15,15 @@
   import Stack from '$lib/components/Stack.svelte';
   import TurbineSim from '$lib/components/TurbineSim.svelte';
   import TemperatureCalculator from '$lib/components/TemperatureCalculator.svelte';
+  import {
+    EXTERNAL_GRID_SUPPLY_KW,
+    getFeedwaterPumpTelemetry,
+    getRadiationHazard,
+    getTurbineDamageInfo,
+    RV_BACKUP_MAX_TEMP_K,
+    SINGLE_FWP_SAFE_TEMP_K,
+    type CalcNote
+  } from '$lib/calc-telemetry';
 
   let temp = $state({
     value: 423,
@@ -88,7 +97,13 @@
 
   let preset = $state(-1);
 
-  let notes: string[] = $state([]);
+  let notes: CalcNote[] = $state([]);
+
+  let fwpTelemetry = $derived(
+    getFeedwaterPumpTelemetry(feedwater_util.value, singleFWpump, temp.value)
+  );
+  let hasSteamFlow = $derived(flowRate1.value > 0.001 || flowRate2.value > 0.001);
+  let radiationHazard = $derived(getRadiationHazard(temp.value, hasSteamFlow));
 
   const Temp = 1;
   const Excess = 2;
@@ -132,7 +147,7 @@
   const getPath = () => page.params.path?.replace(/\//g, '') as profileType || 'calc';
 
   $effect(() => {
-    let currentNotes: string[] = [];
+    let currentNotes: CalcNote[] = [];
     if (checked.tempEdit) {
       temp.uncertainty = 0;
       pres_unc = pressure_unc(temp.value, 0);
@@ -155,12 +170,6 @@
 
       temp.value = T_fwFlow(fwFlow);
       temp.uncertainty = T_fwFlow_unc(fwFlow);
-    } else {
-      feedwater_flow.value = fw_flow(temp.value);
-      feedwater_flow.uncertainty = fw_flow_unc(temp.value, temp.uncertainty);
-
-      feedwater_util.value = fw_util(feedwater_flow.value, singleFWpump);
-      feedwater_util.uncertainty = fw_util_unc(feedwater_flow.value, feedwater_flow.uncertainty, singleFWpump);
     }
     if ((checked.tempEdit || checked.fwFlowEdit || checked.fwUtilEdit) && checked.excEdit) {
       excess.uncertainty = 0;
@@ -255,9 +264,15 @@
         let po1 = power(fr1);
         let po2 = power(fr2);
 
-        currentNotes.push("This combination yields accurate results only if the resulting temperature is above 423&#8239;K.");
+        currentNotes.push({
+          text: 'This combination yields accurate results only if the resulting temperature is above 423\u202fK.',
+          severity: 'info'
+        });
         if (newTemp < 423) {
-          currentNotes.push(`<span class="text-red-400">The temperature is currently ${newTemp.toFixed(1)}&#8239;K.</span>`)
+          currentNotes.push({
+            text: `The temperature is currently ${newTemp.toFixed(1)}\u202fK.`,
+            severity: 'danger'
+          });
         }
         
         temp.value = newTemp;
@@ -290,8 +305,8 @@
         flowRate1.value = fr1;
         flowRate2.value = fr2;
 
-        const fr1_unc = FR_power_unc(po1);
-        const fr2_unc = FR_power_unc(po2);
+        const fr1_unc = FR_power_unc(0);
+        const fr2_unc = FR_power_unc(0);
         flowRate1.uncertainty = fr1_unc;
         flowRate2.uncertainty = fr2_unc;
         
@@ -353,42 +368,111 @@
       }
     }
 
-    if (feedwater_util.value >= 79.95) {
-      currentNotes.push(`Feedwater pump${singleFWpump ? "" : "s"} will cavitate.`);
+    if (!(checked.fwFlowEdit && !checked.tempEdit) && !(checked.fwUtilEdit && !checked.tempEdit)) {
+      const fwFlowVal = fw_flow(temp.value);
+      const fwFlowUncVal = fw_flow_unc(temp.value, temp.uncertainty);
+      feedwater_flow.value = fwFlowVal;
+      feedwater_flow.uncertainty = fwFlowUncVal;
+
+      feedwater_util.value = fw_util(fwFlowVal, singleFWpump);
+      feedwater_util.uncertainty = fw_util_unc(fwFlowVal, fwFlowUncVal, singleFWpump);
+    }
+
+    const activeFwp = getFeedwaterPumpTelemetry(feedwater_util.value, singleFWpump, temp.value);
+    if (activeFwp.cavitating) {
+      currentNotes.push({
+        text: `Feedwater pump${singleFWpump ? '' : 's'} cavitating at ${feedwater_util.value.toFixed(1)}% (${activeFwp.rpm.toFixed(0)} RPM) — ${activeFwp.wearInterval.replace(' / pt', '')} per 1 pt. damage.`,
+        severity: activeFwp.wearSeverity === 'danger' ? 'danger' : 'warn'
+      });
+    }
+
+    if (singleFWpump && temp.value > SINGLE_FWP_SAFE_TEMP_K) {
+      currentNotes.push({
+        text: `Single feedwater pump exceeds the ~${SINGLE_FWP_SAFE_TEMP_K}\u202fK (0.92\u202fm³/s) non-cavitating limit.`,
+        severity: 'warn'
+      });
     }
 
     if (temp.value > 20000) {
-      currentNotes.push("Temperatures higher than 20000 K cannot be achieved.");
+      currentNotes.push({
+        text: 'Temperatures higher than 20000\u202fK cannot be achieved.',
+        severity: 'danger'
+      });
     }
 
     if (temp.value < 323) {
-      currentNotes.push("Temperatures lower than 323 K cannot be achieved.");
+      currentNotes.push({
+        text: 'Temperatures lower than 323\u202fK cannot be achieved.',
+        severity: 'danger'
+      });
     }
 
     if (temp.value <= 370) {
-      currentNotes.push("Keep in mind that the temperature must be higher than 370 K for flow to occur.");
+      currentNotes.push({
+        text: 'Keep in mind that the temperature must be higher than 370\u202fK for flow to occur.',
+        severity: 'info'
+      });
+    } else if (temp.value < 423) {
+      currentNotes.push({
+        text: '370–423\u202fK quadratic pressure regime: pressure and steam flow grow quadratically before turning linear above 423\u202fK.',
+        severity: 'info'
+      });
     }
 
     if (excess.value > 50000) {
-      currentNotes.push("Excess higher than 50000 kW cannot be achieved.");
+      currentNotes.push({
+        text: 'Excess higher than 50000\u202fkW cannot be achieved.',
+        severity: 'danger'
+      });
     }
 
     if (flowRateValve1.value > 100 || flowRateValve2.value > 100) {
-      currentNotes.push("At least one of the turbines is operating at more than 100 % capacity.");
+      currentNotes.push({
+        text: 'At least one of the turbines is operating at more than 100% capacity.',
+        severity: 'danger'
+      });
+    }
+
+    const activeSteamFlow = flowRate1.value > 0.001 || flowRate2.value > 0.001;
+    if (activeSteamFlow && temp.value >= 3120) {
+      currentNotes.push({
+        text: 'Lethal radiation hazard (≥ 3120\u202fK) with active turbine steam flow.',
+        severity: 'danger'
+      });
+    } else if (activeSteamFlow && temp.value >= 3020) {
+      currentNotes.push({
+        text: 'Hazmat suit required (≥ 3020\u202fK) while steam flows through the turbines.',
+        severity: 'warn'
+      });
+    }
+
+    const dmg1 = getTurbineDamageInfo(flowRate1.value, vibration1.value);
+    const dmg2 = getTurbineDamageInfo(flowRate2.value, vibration2.value);
+    if (
+      (flowRate1.value > 0.001 && vibration1.value >= 100) ||
+      (flowRate2.value > 0.001 && vibration2.value >= 100)
+    ) {
+      const peakVib = Math.max(vibration1.value, vibration2.value);
+      const worstWear =
+        vibration1.value >= vibration2.value ? dmg1.wearInterval : dmg2.wearInterval;
+      currentNotes.push({
+        text: `High turbine vibration (~${peakVib.toFixed(0)}\u202fµm, ${worstWear.replace(' / pt', '')} per 1 pt. damage). Vibration depends only on flow rate, not core temperature.`,
+        severity: peakVib >= 140 ? 'danger' : 'warn'
+      });
     }
 
     if (flowRate1.value < 2 || flowRate2.value < 2 || flowRate1.value > 10.55 || flowRate2.value > 10.55) {
-      const lower = flowRate1.value < 2.00 || flowRate2.value < 2.00 ? "lower than 2.00&nbsp;m³/s" : "";
-      const higher = flowRate1.value > 10.55 || flowRate2.value > 10.55 ? "higher than 10.55&nbsp;m³/s" : "";
+      const lower = flowRate1.value < 2.00 || flowRate2.value < 2.00 ? 'lower than 2.00\u00a0m³/s' : '';
+      const higher = flowRate1.value > 10.55 || flowRate2.value > 10.55 ? 'higher than 10.55\u00a0m³/s' : '';
 
-      let s = "Turbine vibrations have not been researched for Flow Rates ";
+      let s = 'Turbine vibrations have not been researched for Flow Rates ';
 
       if (lower && higher)
         s += `${lower} and ${higher}.`;
       else
-        s += `${lower+higher}.`
+        s += `${lower + higher}.`;
 
-      currentNotes.push(s);
+      currentNotes.push({ text: s, severity: 'info' });
     }
     
     notes = currentNotes;
@@ -577,48 +661,104 @@
     singleFWpump = false;
   }
 
-  $effect(() => {
-    if (preset == 1) {
-      resetChecked();
-
-      checked.tempEdit = true;
-      checked.excEdit = true;
-
-      temp.value = 1420;
-      excess.value = 20000;
-    } else if (preset == 2) {
-      resetChecked();
-
-      checked.tempEdit = true;
-      checked.excEdit = true;
-
-      temp.value = 2150;
-      excess.value = 38000;
-    } else if (preset == 3) {
-      resetChecked();
-
-      checked.tempEdit = true;
-      checked.excEdit = true;
-      
-      turbsToPrimary = true;
-
-      temp.value = 1420;
-      excess.value = 20000;
-    } else if (preset == 4) {
-      resetChecked();
-
-      checked.tempEdit = true;
-      checked.excEdit = true;
-      
-      turbsToPrimary = true;
-
-      temp.value = 2150;
-      excess.value = 38000;
+  function selectPreset(id: number) {
+    if (preset === id) {
+      preset = -1;
+      handleModify(true);
+      return;
     }
-  });
 
-  function handleModify() {
+    preset = id;
+    resetChecked();
+    lastEdited = 0;
+
+    if (id === 1) {
+      checked.tempEdit = true;
+      checked.excEdit = true;
+      temp.value = 1420;
+      excess.value = 20000;
+    } else if (id === 2) {
+      checked.tempEdit = true;
+      checked.excEdit = true;
+      temp.value = 2150;
+      excess.value = 38000;
+    } else if (id === 3) {
+      checked.tempEdit = true;
+      checked.excEdit = true;
+      turbsToPrimary = true;
+      temp.value = 1420;
+      excess.value = 20000;
+    } else if (id === 4) {
+      checked.tempEdit = true;
+      checked.excEdit = true;
+      turbsToPrimary = true;
+      temp.value = 2150;
+      excess.value = 38000;
+    } else if (id === 5) {
+      checked.tempEdit = true;
+      checked.excEdit = true;
+      singleFWpump = true;
+      temp.value = 1750;
+      excess.value = 20000;
+    }
+
+    handleModify(true);
+  }
+
+  function resetCalculator() {
     preset = -1;
+    resetChecked();
+    lastEdited = 0;
+    temp.value = 423;
+    temp.uncertainty = 0;
+    excess.value = 0;
+    excess.uncertainty = 0;
+    flowRate1.value = 0;
+    flowRate2.value = 0;
+    flowRateValve1.value = 0;
+    flowRateValve2.value = 0;
+    powerOutput1.value = 0;
+    powerOutput2.value = 0;
+    handleModify();
+  }
+
+  function clearEditSelection() {
+    checked.tempEdit = false;
+    checked.excEdit = false;
+    checked.frEdit = false;
+    checked.frvEdit = false;
+    checked.outEdit = false;
+    checked.fwFlowEdit = false;
+    checked.fwUtilEdit = false;
+    lastEdited = 0;
+    handleModify();
+  }
+
+  let canMirrorTurbine = $derived(
+    (checked.frEdit || checked.frvEdit || checked.outEdit) &&
+      (Math.abs(flowRate1.value - flowRate2.value) > 1e-3 ||
+        Math.abs(flowRateValve1.value - flowRateValve2.value) > 0.05 ||
+        Math.abs(powerOutput1.value - powerOutput2.value) > 0.5)
+  );
+
+  function mirrorTurbine1To2() {
+    if (checked.frEdit) {
+      flowRate2.value = flowRate1.value;
+    }
+    if (checked.frvEdit) {
+      flowRateValve2.value = flowRateValve1.value;
+    }
+    if (checked.outEdit) {
+      powerOutput2.value = powerOutput1.value;
+    }
+    lastEdited = 0;
+    handleModify();
+  }
+
+  function handleModify(preservePreset = false) {
+    if (!preservePreset) {
+      preset = -1;
+    }
 
     const c = {
       tempEdit: checked.tempEdit ? true : undefined,
@@ -1021,65 +1161,142 @@
 
 <div class="flex flex-col w-screen h-screen overflow-hidden md:justify-center md:items-center">
   <div class="relative flex flex-1 min-h-0 w-full">
-    <div id="calc" class="absolute overflow-y-auto w-full h-full flex flex-col md:flex-row md:flex-wrap gap-4 md:justify-center md:items-center p-4 transition-transform duration-500 ease-in-out" style="transform: translateX({profile === 'calc' ? 0 : profile === 'sync' ? 100 : -100}%);">
-      <div class="flex flex-col gap-y-4 w-full md:w-92">
+    <div id="calc" class="absolute overflow-y-auto w-full h-full flex flex-col md:flex-row md:flex-wrap gap-4 md:justify-center md:items-center p-4 md:px-16 md:pb-16 transition-transform duration-500 ease-in-out" style="transform: translateX({profile === 'calc' ? 0 : profile === 'sync' ? 100 : -100}%);">
+      <div class="flex flex-col gap-y-4 w-full md:w-88">
         <div class="flex flex-col gap-y-2 bg-[#1e1e1e] box">
           <div class="title">Instructions</div>
-          <div class="flex flex-col gap-y-2">
-            <p>To modify certain values, select one or multiple options in the <span class="font-bold">EDIT</span> section.</p>
-            <p>You may also choose from the presets below.</p>
+          <div class="flex flex-col gap-y-2 text-sm text-gray-300">
+            <p>Select one or more options in <span class="font-bold text-orange-300">EDIT</span> to unlock fields; compatible combinations highlight automatically.</p>
+            <p>Or choose a reference configuration from <span class="font-bold text-orange-300">Calculation Presets</span> below.</p>
           </div>
         </div>
         <div class="flex flex-col gap-y-2 bg-[#1e1e1e] box">
-          <div class="title">Calculation Presets</div>
-          <div class="grid grid-cols-2 gap-3 text-sm">
-            <button class={`flex flex-col items-start p-3 rounded transition-colors text-left cursor-pointer ${preset === 1 ? activeClass : inactiveClass}`} onclick={() => preset == 1 ? preset = -1 : preset = 1}>
-              <span class="text-xs uppercase opacity-75">Preset 01</span>
-              <span class="font-bold mt-1">Standard</span>
+          <div class="flex items-center justify-between gap-2">
+            <div class="title mb-0!">Calculation Presets</div>
+            <button
+              type="button"
+              onclick={resetCalculator}
+              class="px-2 py-0.5 rounded border border-[#3b3b3b] text-[11px] text-gray-300 hover:border-orange-300 hover:text-orange-300 transition-colors cursor-pointer"
+            >
+              Reset
+            </button>
+          </div>
+          <div class="grid grid-cols-2 gap-2.5 text-sm">
+            <button type="button" class={`flex flex-col items-start p-2.5 rounded transition-colors text-left cursor-pointer ${preset === 1 ? activeClass : inactiveClass}`} onclick={() => selectPreset(1)}>
+              <span class="text-[11px] uppercase opacity-75">Preset 01</span>
+              <span class="font-bold mt-0.5">Standard</span>
+              <span class="text-[11px] opacity-65 mt-0.5">1420 K · 20 MW</span>
             </button>
 
-            <button class={`flex flex-col items-start p-3 rounded transition-colors text-left cursor-pointer ${preset === 2 ? activeClass : inactiveClass}`} onclick={() => preset == 2 ? preset = -1 : preset = 2}>
-              <span class="text-xs uppercase opacity-60">Preset 02</span>
-              <span class="font-bold mt-1">POEA</span>
+            <button type="button" class={`flex flex-col items-start p-2.5 rounded transition-colors text-left cursor-pointer ${preset === 2 ? activeClass : inactiveClass}`} onclick={() => selectPreset(2)}>
+              <span class="text-[11px] uppercase opacity-75">Preset 02</span>
+              <span class="font-bold mt-0.5">POEA</span>
+              <span class="text-[11px] opacity-65 mt-0.5">2150 K · 38 MW</span>
             </button>
 
-            <button class={`flex flex-col items-start p-3 rounded transition-colors text-left cursor-pointer ${preset === 3 ? activeClass : inactiveClass}`} onclick={() => preset == 3 ? preset = -1 : preset = 3}>
-              <span class="text-xs uppercase opacity-60">Preset 03</span>
-              <span class="font-bold mt-1">Turbines</span>
+            <button type="button" class={`flex flex-col items-start p-2.5 rounded transition-colors text-left cursor-pointer ${preset === 3 ? activeClass : inactiveClass}`} onclick={() => selectPreset(3)}>
+              <span class="text-[11px] uppercase opacity-75">Preset 03</span>
+              <span class="font-bold mt-0.5">Turbines</span>
+              <span class="text-[11px] opacity-65 mt-0.5">1420 K · 20 MW + Prim.</span>
             </button>
 
-            <button class={`flex flex-col items-start p-3 rounded transition-colors text-left cursor-pointer ${preset === 4 ? activeClass : inactiveClass}`} onclick={() => preset == 4 ? preset = -1 : preset = 4}>
-              <span class="text-xs uppercase opacity-60">Preset 04</span>
-              <span class="font-bold mt-1">POEA & Turbines</span>
+            <button type="button" class={`flex flex-col items-start p-2.5 rounded transition-colors text-left cursor-pointer ${preset === 4 ? activeClass : inactiveClass}`} onclick={() => selectPreset(4)}>
+              <span class="text-[11px] uppercase opacity-75">Preset 04</span>
+              <span class="font-bold mt-0.5">POEA &amp; Turbines</span>
+              <span class="text-[11px] opacity-65 mt-0.5">2150 K · 38 MW + Prim.</span>
             </button>
+
+            <button type="button" class={`col-span-2 flex flex-col items-start p-2.5 rounded transition-colors text-left cursor-pointer ${preset === 5 ? activeClass : inactiveClass}`} onclick={() => selectPreset(5)}>
+              <span class="text-[11px] uppercase opacity-75">Preset 05 · Single Pump Limit</span>
+              <span class="font-bold mt-0.5">Single FWP Max</span>
+              <span class="text-[11px] opacity-65 mt-0.5">1750 K · 20 MW · 1 FW Pump</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="flex flex-col gap-y-2 bg-[#1e1e1e] box text-xs">
+          <div class="title mb-0!">Plant &amp; Safety Telemetry</div>
+          <div class="flex justify-between gap-2">
+            <span class="text-gray-400">FWP Speed</span>
+            <span class="font-bold {fwpTelemetry.cavitating ? 'text-red-400' : 'text-gray-200'}">
+              {fwpTelemetry.rpm.toFixed(0)} RPM
+            </span>
+          </div>
+          <div class="flex justify-between gap-2">
+            <span class="text-gray-400">FWP Wear</span>
+            <span class="font-bold {fwpTelemetry.wearSeverity === 'danger' ? 'text-red-400' : fwpTelemetry.wearSeverity === 'warn' ? 'text-amber-300' : 'text-emerald-400'}">
+              {fwpTelemetry.wearInterval}
+            </span>
+          </div>
+          <div class="flex justify-between gap-2">
+            <span class="text-gray-400">FWP Power</span>
+            <span class="font-bold text-gray-200">
+              {fwpTelemetry.totalFwpPowerKW.toFixed(0)} kW ({fwpTelemetry.powerPerPumpKW.toFixed(0)} × {fwpTelemetry.pumpCount})
+            </span>
+          </div>
+          <div class="flex justify-between gap-2">
+            <span class="text-gray-400">Plant Demand</span>
+            <span class="font-bold {fwpTelemetry.externalGridMarginKW < 0 ? 'text-red-400' : 'text-gray-200'}">
+              {fwpTelemetry.totalPlantDemandKW.toFixed(0)} / {EXTERNAL_GRID_SUPPLY_KW.toLocaleString()} kW
+              ({fwpTelemetry.externalGridMarginKW >= 0 ? `+${fwpTelemetry.externalGridMarginKW.toFixed(0)}` : fwpTelemetry.externalGridMarginKW.toFixed(0)})
+            </span>
+          </div>
+          <div class="flex items-start justify-between gap-2 pt-1.5 border-t border-[#3b3b3b]">
+            <span class="text-gray-400 shrink-0">Radiation</span>
+            <div class="flex flex-col items-end text-right">
+              <span class="font-bold {radiationHazard.severity === 'danger' ? 'text-red-400' : radiationHazard.severity === 'warn' ? 'text-amber-300' : radiationHazard.severity === 'info' ? 'text-orange-300' : 'text-emerald-400'}">
+                {radiationHazard.label}
+              </span>
+              <span class="text-[11px] text-gray-500">{radiationHazard.detail}</span>
+            </div>
+          </div>
+          <div class="flex justify-between gap-2">
+            <span class="text-gray-400">4× RV Backup</span>
+            <span class="font-bold {fwpTelemetry.rvBackupCapable ? 'text-emerald-400' : 'text-amber-300'}">
+              {fwpTelemetry.rvBackupCapable ? `Covers FW (≤ ${RV_BACKUP_MAX_TEMP_K} K)` : `Insufficient (> ${RV_BACKUP_MAX_TEMP_K} K)`}
+            </span>
           </div>
         </div>
       </div>
 
-      <div class="flex flex-col gap-y-4 max-w-full md:w-110 bg-[#1e1e1e] box md:max-h-full md:overflow-y-auto">
+      <div class="flex flex-col gap-y-4 max-w-full md:w-116 bg-[#1e1e1e] box md:max-h-full md:overflow-y-auto">
         <div class="flex flex-col gap-y-1">
           <div class="flex flex-row gap-x-1">
-            <Display name="Temperature" min={0} max={20000} bind:value={temp.value} uncertainty={temp.uncertainty} bind:edit={checked.tempEdit} decimals={1} unit="K" inputClass="w-22" wrapperClass="w-full" compact onEdit={handleModify} />
-            <Display name="Pressure" min={101.3} max={101.3 + 6.53421059705648 * (20000 - 323)} bind:value={pres} uncertainty={pres_unc} decimals={1} unit="kPa" inputClass="w-24" wrapperClass="w-full" compact onEdit={handleModify} />
+            <Display name="Temperature" min={0} max={20000} bind:value={temp.value} uncertainty={temp.uncertainty} bind:edit={checked.tempEdit} decimals={1} unit="K" inputClass="w-22" wrapperClass="w-full {temp.value < 323 || temp.value > 20000 || (hasSteamFlow && temp.value >= 3120) ? 'text-red-400!' : ''}" compact onEdit={() => handleModify()} />
+            <Display name="Pressure" min={101.3} max={101.3 + 6.53421059705648 * (20000 - 323)} bind:value={pres} uncertainty={pres_unc} decimals={1} unit="kPa" inputClass="w-24" wrapperClass="w-full" compact onEdit={() => handleModify()} />
           </div>
-          <Display name="Excess" min={0} max={2 * 5499 * (1/10 * Math.sqrt(6.53421059705648 * (20000 - 323)) - 3.61)} bind:value={excess.value} uncertainty={excess.uncertainty} bind:edit={checked.excEdit} decimals={1} unit="kW" inputClass="w-26" compact onEdit={handleModify} />
+          <Display name="Excess" min={0} max={2 * 5499 * (1/10 * Math.sqrt(6.53421059705648 * (20000 - 323)) - 3.61)} bind:value={excess.value} uncertainty={excess.uncertainty} bind:edit={checked.excEdit} decimals={1} unit="kW" inputClass="w-26" compact onEdit={() => handleModify()} />
           <div class="flex flex-row gap-x-1">
-            <Display name="Feedwater Demand" min={0} max={1/10 * Math.sqrt(6.53421059705648 * (20000 - 323))} bind:value={feedwater_flow.value} uncertainty={feedwater_flow.uncertainty} bind:edit={checked.fwFlowEdit} decimals={2} unit="m³/s" inputClass="w-12" wrapperClass="w-full" compact onEdit={handleModify} />
-            <Display name="Feedwater Utilization" min={0} max={100} bind:value={feedwater_util.value} uncertainty={feedwater_util.uncertainty} bind:edit={checked.fwUtilEdit} decimals={1} unit="%" inputClass="w-16" wrapperClass="w-full" compact onEdit={handleModify} />
+            <Display name="Feedwater Demand" min={0} max={1/10 * Math.sqrt(6.53421059705648 * (20000 - 323))} bind:value={feedwater_flow.value} uncertainty={feedwater_flow.uncertainty} bind:edit={checked.fwFlowEdit} decimals={2} unit="m³/s" inputClass="w-12" wrapperClass="w-full" compact onEdit={() => handleModify()} />
+            <Display name="Feedwater Utilization" min={0} max={100} bind:value={feedwater_util.value} uncertainty={feedwater_util.uncertainty} bind:edit={checked.fwUtilEdit} decimals={1} unit="%" inputClass="w-16" wrapperClass="w-full {fwpTelemetry.cavitating ? 'text-red-400!' : ''}" compact onEdit={() => handleModify()} />
           </div>
         </div>
-        <div class="flex gap-x-1 [&>div]:w-1/2">
-          <div>
-            <div class="title text-center">Turbine 1</div>
-            <TurbineUtil onEdit={() => { handleModify(); handleEdit(1); }} bind:fr={flowRate1} bind:frEdit={checked.frEdit} bind:frv={flowRateValve1} bind:frvEdit={checked.frvEdit} bind:rpm={rpm1} bind:output={powerOutput1} vibration={vibration1} bind:outEdit={checked.outEdit} />
-          </div>
-          <div>
-            <div class="title text-center">Turbine 2</div>
-            <TurbineUtil onEdit={() => { handleModify(); handleEdit(2); }} bind:fr={flowRate2} bind:frEdit={checked.frEdit} bind:frv={flowRateValve2} bind:frvEdit={checked.frvEdit} bind:rpm={rpm2} bind:output={powerOutput2} vibration={vibration2} bind:outEdit={checked.outEdit} />
+        <div class="flex flex-col gap-y-2">
+          {#if checked.frEdit || checked.frvEdit || checked.outEdit}
+            <div class="flex justify-end">
+              <button
+                type="button"
+                onclick={mirrorTurbine1To2}
+                disabled={!canMirrorTurbine}
+                class="px-2.5 py-0.5 rounded border border-[#3b3b3b] text-[11px] text-orange-300 hover:border-orange-300 transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-default"
+              >
+                Mirror T1 → T2
+              </button>
+            </div>
+          {/if}
+          <div class="flex gap-x-1 [&>div]:w-1/2">
+            <div>
+              <div class="title text-center">Turbine 1</div>
+              <TurbineUtil onEdit={() => { handleModify(); handleEdit(1); }} bind:fr={flowRate1} bind:frEdit={checked.frEdit} bind:frv={flowRateValve1} bind:frvEdit={checked.frvEdit} bind:rpm={rpm1} bind:output={powerOutput1} vibration={vibration1} bind:outEdit={checked.outEdit} />
+            </div>
+            <div>
+              <div class="title text-center">Turbine 2</div>
+              <TurbineUtil onEdit={() => { handleModify(); handleEdit(2); }} bind:fr={flowRate2} bind:frEdit={checked.frEdit} bind:frv={flowRateValve2} bind:frvEdit={checked.frvEdit} bind:rpm={rpm2} bind:output={powerOutput2} vibration={vibration2} bind:outEdit={checked.outEdit} />
+            </div>
           </div>
         </div>
       </div>
-      <div class="flex flex-col justify-center gap-y-4 w-full md:w-66 md:h-full md:overflow-y-auto">
+      <div class="flex flex-col justify-center gap-y-4 w-full md:w-72 md:h-full md:overflow-y-auto">
         <div class="flex flex-col bg-[#1e1e1e] box">
           <div class="flex flex-col gap-y-2">
             <Checkbox text="Turbines powering Primary grid?" labelClass="leading-none" bind:checked={turbsToPrimary} onchange={() => handleModify() } />
@@ -1088,27 +1305,51 @@
         </div>
 
         <div class="flex flex-col bg-[#1e1e1e] box">
-          <div class="title">Edit</div>
-          <div class="flex flex-col gap-y-4 leading-none">
-            <Checkbox text="Temperature" bind:checked={checked.tempEdit} highlight={isCombinable('tempEdit')} dimmed={isDimmed('tempEdit')} onchange={(e) => { handleModify(); updateSelection('tempEdit', e.currentTarget.checked); }} />
-            <Checkbox text="Excess" bind:checked={checked.excEdit} highlight={isCombinable('excEdit')} dimmed={isDimmed('excEdit')} onchange={(e) => { handleModify(); updateSelection('excEdit', e.currentTarget.checked) }} />
-            <Checkbox text="Feedwater Demand" bind:checked={checked.fwFlowEdit} highlight={isCombinable('fwFlowEdit')} dimmed={isDimmed('fwFlowEdit')} onchange={(e) => { handleModify(); updateSelection('fwFlowEdit', e.currentTarget.checked) }} />
-            <Checkbox text="Feedwater Util." bind:checked={checked.fwUtilEdit} highlight={isCombinable('fwUtilEdit')} dimmed={isDimmed('fwUtilEdit')} onchange={(e) => { handleModify(); updateSelection('fwUtilEdit', e.currentTarget.checked) }} />
-            <Checkbox text="Flow Rate Valve" bind:checked={checked.frvEdit} highlight={isCombinable('frvEdit')} dimmed={isDimmed('frvEdit')} onchange={(e) => { handleModify(); updateSelection('frvEdit', e.currentTarget.checked) }} />
-            <Checkbox text="Flow Rate" bind:checked={checked.frEdit} highlight={isCombinable('frEdit')} dimmed={isDimmed('frEdit')} onchange={(e) => { handleModify(); updateSelection('frEdit', e.currentTarget.checked) }} />
-            <Checkbox text="Power Output" bind:checked={checked.outEdit} highlight={isCombinable('outEdit')} dimmed={isDimmed('outEdit')} onchange={(e) => { handleModify(); updateSelection('outEdit', e.currentTarget.checked) }} />
+          <div class="flex items-center justify-between gap-2 mb-2">
+            <div class="title mb-0!">Edit</div>
+            {#if activeEditIds.length > 0}
+              <button
+                type="button"
+                onclick={clearEditSelection}
+                class="px-2 py-0.5 rounded border border-[#3b3b3b] text-[11px] text-gray-300 hover:border-orange-300 hover:text-orange-300 transition-colors cursor-pointer"
+              >
+                Clear
+              </button>
+            {/if}
           </div>
+          <div class="flex flex-col gap-y-4 leading-none">
+            <Checkbox text="Temperature" bind:checked={checked.tempEdit} highlight={isCombinable('tempEdit')} dimmed={isDimmed('tempEdit')} onchange={(e) => { updateSelection('tempEdit', e.currentTarget.checked); handleModify(); }} />
+            <Checkbox text="Excess" bind:checked={checked.excEdit} highlight={isCombinable('excEdit')} dimmed={isDimmed('excEdit')} onchange={(e) => { updateSelection('excEdit', e.currentTarget.checked); handleModify(); }} />
+            <Checkbox text="Feedwater Demand" bind:checked={checked.fwFlowEdit} highlight={isCombinable('fwFlowEdit')} dimmed={isDimmed('fwFlowEdit')} onchange={(e) => { updateSelection('fwFlowEdit', e.currentTarget.checked); handleModify(); }} />
+            <Checkbox text="Feedwater Util." bind:checked={checked.fwUtilEdit} highlight={isCombinable('fwUtilEdit')} dimmed={isDimmed('fwUtilEdit')} onchange={(e) => { updateSelection('fwUtilEdit', e.currentTarget.checked); handleModify(); }} />
+            <Checkbox text="Flow Rate Valve" bind:checked={checked.frvEdit} highlight={isCombinable('frvEdit')} dimmed={isDimmed('frvEdit')} onchange={(e) => { updateSelection('frvEdit', e.currentTarget.checked); handleModify(); }} />
+            <Checkbox text="Flow Rate" bind:checked={checked.frEdit} highlight={isCombinable('frEdit')} dimmed={isDimmed('frEdit')} onchange={(e) => { updateSelection('frEdit', e.currentTarget.checked); handleModify(); }} />
+            <Checkbox text="Power Output" bind:checked={checked.outEdit} highlight={isCombinable('outEdit')} dimmed={isDimmed('outEdit')} onchange={(e) => { updateSelection('outEdit', e.currentTarget.checked); handleModify(); }} />
+          </div>
+          {#if activeEditIds.length > 0}
+            <p class="mt-3 pt-2 border-t border-[#3b3b3b] text-[11px] text-gray-500">
+              <span class="text-orange-300">Highlighted</span> = combinable
+            </p>
+          {/if}
         </div>
 
         {#if (notes.length > 0 || notesPre.length > 0)}
           <div class="flex flex-col bg-[#1e1e1e] box md:overflow-y-auto">
             <div class="title">Notes</div>
-            <div class="flex flex-col gap-y-1">
-              {#each notesPre as note}
-                <span>{note}</span>
+            <div class="flex flex-col gap-y-2 text-xs leading-relaxed">
+              {#each notesPre as note, idx (idx)}
+                <p class="border-l-2 border-orange-300/60 pl-2.5 text-gray-300">{note}</p>
               {/each}
-              {#each notes as note}
-                <span>{@html note}</span>
+              {#each notes as note, idx (idx)}
+                <p
+                  class="border-l-2 pl-2.5 {note.severity === 'danger'
+                    ? 'border-red-400 text-red-300'
+                    : note.severity === 'warn'
+                      ? 'border-amber-300 text-amber-200'
+                      : 'border-orange-300/60 text-gray-300'}"
+                >
+                  {note.text}
+                </p>
               {/each}
             </div>
           </div>
