@@ -18,7 +18,6 @@
   import {
     EXTERNAL_GRID_SUPPLY_KW,
     getFeedwaterPumpTelemetry,
-    getRadiationHazard,
     getTurbineDamageInfo,
     RV_BACKUP_MAX_TEMP_K,
     SINGLE_FWP_SAFE_TEMP_K,
@@ -102,8 +101,6 @@
   let fwpTelemetry = $derived(
     getFeedwaterPumpTelemetry(feedwater_util.value, singleFWpump, temp.value)
   );
-  let hasSteamFlow = $derived(flowRate1.value > 0.001 || flowRate2.value > 0.001);
-  let radiationHazard = $derived(getRadiationHazard(temp.value, hasSteamFlow));
 
   const Temp = 1;
   const Excess = 2;
@@ -430,19 +427,6 @@
       currentNotes.push({
         text: 'At least one of the turbines is operating at more than 100% capacity.',
         severity: 'danger'
-      });
-    }
-
-    const activeSteamFlow = flowRate1.value > 0.001 || flowRate2.value > 0.001;
-    if (activeSteamFlow && temp.value >= 3120) {
-      currentNotes.push({
-        text: 'Lethal radiation hazard (≥ 3120\u202fK) with active turbine steam flow.',
-        severity: 'danger'
-      });
-    } else if (activeSteamFlow && temp.value >= 3020) {
-      currentNotes.push({
-        text: 'Hazmat suit required (≥ 3020\u202fK) while steam flows through the turbines.',
-        severity: 'warn'
       });
     }
 
@@ -1241,16 +1225,7 @@
               ({fwpTelemetry.externalGridMarginKW >= 0 ? `+${fwpTelemetry.externalGridMarginKW.toFixed(0)}` : fwpTelemetry.externalGridMarginKW.toFixed(0)})
             </span>
           </div>
-          <div class="flex items-start justify-between gap-2 pt-1.5 border-t border-[#3b3b3b]">
-            <span class="text-gray-400 shrink-0">Radiation</span>
-            <div class="flex flex-col items-end text-right">
-              <span class="font-bold {radiationHazard.severity === 'danger' ? 'text-red-400' : radiationHazard.severity === 'warn' ? 'text-amber-300' : radiationHazard.severity === 'info' ? 'text-orange-300' : 'text-emerald-400'}">
-                {radiationHazard.label}
-              </span>
-              <span class="text-[11px] text-gray-500">{radiationHazard.detail}</span>
-            </div>
-          </div>
-          <div class="flex justify-between gap-2">
+          <div class="flex justify-between gap-2 pt-1.5 border-t border-[#3b3b3b]">
             <span class="text-gray-400">4× RV Backup</span>
             <span class="font-bold {fwpTelemetry.rvBackupCapable ? 'text-emerald-400' : 'text-amber-300'}">
               {fwpTelemetry.rvBackupCapable ? `Covers FW (≤ ${RV_BACKUP_MAX_TEMP_K} K)` : `Insufficient (> ${RV_BACKUP_MAX_TEMP_K} K)`}
@@ -1262,7 +1237,7 @@
       <div class="flex flex-col gap-y-4 max-w-full md:w-116 bg-[#1e1e1e] box md:max-h-full md:overflow-y-auto">
         <div class="flex flex-col gap-y-1">
           <div class="flex flex-row gap-x-1">
-            <Display name="Temperature" min={0} max={20000} bind:value={temp.value} uncertainty={temp.uncertainty} bind:edit={checked.tempEdit} decimals={1} unit="K" inputClass="w-22" wrapperClass="w-full {temp.value < 323 || temp.value > 20000 || (hasSteamFlow && temp.value >= 3120) ? 'text-red-400!' : ''}" compact onEdit={() => handleModify()} />
+            <Display name="Temperature" min={0} max={20000} bind:value={temp.value} uncertainty={temp.uncertainty} bind:edit={checked.tempEdit} decimals={1} unit="K" inputClass="w-22" wrapperClass="w-full {temp.value < 323 || temp.value > 20000 ? 'text-red-400!' : ''}" compact onEdit={() => handleModify()} />
             <Display name="Pressure" min={101.3} max={101.3 + 6.53421059705648 * (20000 - 323)} bind:value={pres} uncertainty={pres_unc} decimals={1} unit="kPa" inputClass="w-24" wrapperClass="w-full" compact onEdit={() => handleModify()} />
           </div>
           <Display name="Excess" min={0} max={2 * 5499 * (1/10 * Math.sqrt(6.53421059705648 * (20000 - 323)) - 3.61)} bind:value={excess.value} uncertainty={excess.uncertainty} bind:edit={checked.excEdit} decimals={1} unit="kW" inputClass="w-26" compact onEdit={() => handleModify()} />

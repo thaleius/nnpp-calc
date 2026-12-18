@@ -1,6 +1,6 @@
 /**
  * Operational telemetry helpers for the main NNPP reactor & turbine calculator
- * matching NNPP Reactor Research (Sections 2.5, 2.8-2.12).
+ * matching NNPP Reactor Research (Sections 2.5, 2.8-2.11).
  */
 
 export const EXTERNAL_GRID_SUPPLY_KW = 26000;
@@ -13,12 +13,6 @@ export const FWP_CAVITATION_RPM = 2559;
 export const SINGLE_FWP_SAFE_TEMP_K = 1750;
 export const RV_BACKUP_MAX_TEMP_K = 2180;
 export const RV_BACKUP_TOTAL_FLOW_M3_S = 1.2;
-
-export const RAD_HAZMAT_WITH_FW_K = 3020;
-export const RAD_LETHAL_WITH_FW_K = 3120;
-export const RAD_HAZMAT_NO_FW_K = 2520;
-export const RAD_LETHAL_NO_FW_K = 2640;
-export const RAD_ZERO_FLOW_TESTED_MAX_K = 8000;
 
 export type Severity = 'safe' | 'info' | 'warn' | 'danger';
 
@@ -44,13 +38,6 @@ export interface TurbineDamageInfo {
   wearInterval: string;
   severity: Severity;
   regime: 'idle' | 'sqrt' | 'rational';
-}
-
-export interface RadiationHazardInfo {
-  status: 'safe' | 'zero-flow' | 'fw-hazmat' | 'fw-lethal' | 'hazmat' | 'lethal';
-  label: string;
-  detail: string;
-  severity: Severity;
 }
 
 /**
@@ -182,72 +169,4 @@ export function getTurbineDamageInfo(flowRate: number, vibrationUm: number): Tur
   }
 
   return { wearInterval, severity, regime };
-}
-
-/**
- * Evaluates control-room and turbine-room radiation hazard thresholds (Table 2.12).
- */
-export function getRadiationHazard(tempK: number, hasSteamFlow: boolean): RadiationHazardInfo {
-  const safeTemp = Number.isFinite(tempK) ? tempK : 0;
-
-  if (!hasSteamFlow) {
-    if (safeTemp <= RAD_ZERO_FLOW_TESTED_MAX_K) {
-      return {
-        status: 'zero-flow',
-        label: 'No lethal rad. (0 m³/s flow)',
-        detail: `Tested up to ${RAD_ZERO_FLOW_TESTED_MAX_K} K at 100% FW with no steam flow`,
-        severity: 'safe'
-      };
-    }
-
-    return {
-      status: 'zero-flow',
-      label: `Untested (> ${RAD_ZERO_FLOW_TESTED_MAX_K} K)`,
-      detail: `Zero-flow safety only tested up to ${RAD_ZERO_FLOW_TESTED_MAX_K} K (at 100% FW)`,
-      severity: 'warn'
-    };
-  }
-
-  if (safeTemp >= RAD_LETHAL_WITH_FW_K) {
-    return {
-      status: 'lethal',
-      label: 'Lethal (≥ 3120 K)',
-      detail: 'Lethal radiation with active turbine steam flow',
-      severity: 'danger'
-    };
-  }
-
-  if (safeTemp >= RAD_HAZMAT_WITH_FW_K) {
-    return {
-      status: 'hazmat',
-      label: 'Hazmat Req. (≥ 3020 K)',
-      detail: 'Hazmat suit required with active steam flow',
-      severity: 'warn'
-    };
-  }
-
-  if (safeTemp >= RAD_LETHAL_NO_FW_K) {
-    return {
-      status: 'fw-lethal',
-      label: 'Safe w/ FW',
-      detail: 'Lethal (≥ 2640 K) if feedwater is lost',
-      severity: 'warn'
-    };
-  }
-
-  if (safeTemp >= RAD_HAZMAT_NO_FW_K) {
-    return {
-      status: 'fw-hazmat',
-      label: 'Safe w/ FW',
-      detail: 'Hazmat (≥ 2520 K) if feedwater is lost',
-      severity: 'info'
-    };
-  }
-
-  return {
-    status: 'safe',
-    label: 'Safe',
-    detail: 'Below radiation hazard thresholds',
-    severity: 'safe'
-  };
 }
