@@ -1228,7 +1228,7 @@
           <div class="flex justify-between gap-2 pt-1.5 border-t border-[#3b3b3b]">
             <span class="text-gray-400">4× RV Backup</span>
             <span class="font-bold {fwpTelemetry.rvBackupCapable ? 'text-emerald-400' : 'text-amber-300'}">
-              {fwpTelemetry.rvBackupCapable ? `Covers FW (≤ ${RV_BACKUP_MAX_TEMP_K} K)` : `Insufficient (> ${RV_BACKUP_MAX_TEMP_K} K)`}
+              {fwpTelemetry.rvBackupCapable ? `Covers FW demand (≲ ${RV_BACKUP_MAX_TEMP_K} K)` : `Insufficient (> ${RV_BACKUP_MAX_TEMP_K} K)`}
             </span>
           </div>
         </div>
